@@ -68,6 +68,7 @@ function syncBoundary(usage: string, digits: number): number {
 interface EmitCtx {
   /** null 表示只测量长度（不生成 CopyField，按 OCCURS 乘法 O(AST) 计算） */
   out: CopyField[] | null;
+  groupPath?: string;
   hasFields: boolean;
   sets: RedefineSet[];
   sel: LayoutSelection;
@@ -172,6 +173,7 @@ function emitBits(run: Node[], offset: number, idx: number[], inh: Inherited, ct
         const start = Math.floor(bit / 8);
         const end = Math.ceil((bit + n) / 8);
         ctx.out.push({
+          ...(ctx.groupPath && { groupPath: ctx.groupPath }),
           name: node.name + (ix.length ? `(${ix.join(',')})` : ''),
           pic: `${node.pic ?? ''} BIT`.trim(),
           offset: offset + start,
@@ -246,6 +248,7 @@ function emit(node: Node, offset: number, idx: number[], path: string, inh: Inhe
       for (let r = 1; r <= node.occurs; r++) {
         const ix = node.occurs > 1 ? [...idx, r] : idx;
         ctx.out.push({
+          ...(ctx.groupPath && { groupPath: ctx.groupPath }),
           name: node.name + (ix.length ? `(${ix.join(',')})` : ''),
           pic: picLabel,
           offset: off,
@@ -279,7 +282,14 @@ function emit(node: Node, offset: number, idx: number[], path: string, inh: Inhe
       for (let r = 1; r <= node.occurs; r++) {
         const ix = node.occurs > 1 ? [...idx, r] : idx;
         const repStart = off;
+        // 显示用路径包含重复序号，不能改变 REDEFINES 的选择键。
+        const parent = ctx.groupPath;
+        if (path && node.name) {
+          const label = node.name + (node.occurs > 1 ? `(${r})` : '');
+          ctx.groupPath = parent ? parent + ' › ' + label : label;
+        }
         off = emitChildren(node.children, off, ix, childPath, me, ctx);
+        ctx.groupPath = parent;
         const pad = alignPad(off - repStart, repAlign);
         if (pad > 0) {
           pushSlack(ctx, off, pad);

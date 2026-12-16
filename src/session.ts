@@ -417,7 +417,7 @@ export class RdwSession {
   }
 
   /** 单元格的显示文字和是否标橙 */
-  cell(entry: number, col: Column): { text: string; warn: boolean } {
+  cell(entry: number, col: Column): { text: string; warn: boolean; zoned?: string } {
     if (col.kind === 'missing') {
       return { text: '—', warn: true };
     }
@@ -440,26 +440,30 @@ export class RdwSession {
     }
     const raw = this.decoder.decode(bytes);
     let warn = col.kind === 'partial' || col.kind === 'extra' || raw.includes('\ufffd');
-    if (col.type === 'num' && col.kind !== 'partial' && !decodeZoned(bytes, col).ok) {
+    const zoned = col.type === 'num' && col.kind === 'field' ? decodeZoned(bytes, col) : undefined;
+    if (zoned && !zoned.ok) {
       // 外部十进制：空格、符号位置错误等都视为非法（原样显示并标橙）
       warn = true;
     }
     // 整条正文（关闭自动识别时）去掉末尾空格，避免右侧大片空白；拆分的字段保留原始长度以便看清补位
     const text = sanitize(raw);
+    if (zoned?.ok && (col.signed || col.scale)) return { text, warn, zoned: zoned.text };
     return { text: col.kind === 'body' ? text.trimEnd() : text, warn };
   }
 
   private recRow(g: Group, entry: number): RecRow {
     const c: string[] = [];
     const w: number[] = [];
+    let zoned: RecRow["zoned"];
     g.columns.forEach((col, i) => {
       const r = this.cell(entry, col);
       c.push(r.text);
+      if (r.zoned !== undefined) (zoned ??= {})[i] = r.zoned;
       if (r.warn) {
         w.push(i);
       }
     });
-    return { t: 'rec', e: entry, o: this.index.offsets[entry], g: g.key, c, w };
+    return { t: 'rec', ...(zoned && { zoned }), e: entry, o: this.index.offsets[entry], g: g.key, c, w };
   }
 
   private errRow(entry: number): ErrRow {
@@ -491,6 +495,7 @@ export class RdwSession {
   }
 
   getRows(view: string, start: number, count: number): Row[] {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) || count <= 0) return [];
     const total = this.count(view);
     const end = Math.min(total, start + count);
     const rows: Row[] = [];
@@ -517,7 +522,7 @@ export class RdwSession {
 
   cellInfo(groupKey: string, entry: number, colIndex: number): CellInfo | undefined {
     const g = this.groupByKey(groupKey);
-    if (!g || this.index.isError[entry]) {
+    if (!g || !Number.isSafeInteger(colIndex) || this.groupOfEntry(entry) !== g) {
       return undefined;
     }
     const col = g.columns[colIndex];
@@ -539,6 +544,7 @@ export class RdwSession {
 
   /** 条目所属的分组（错误条目为 undefined） */
   groupOfEntry(entry: number): Group | undefined {
+    if (!Number.isSafeInteger(entry) || entry < 0 || entry >= this.index.count) return undefined;
     const gi = this.entryGroup[entry];
     return gi >= 0 ? this.groups[gi] : undefined;
   }
@@ -579,7 +585,7 @@ export class RdwSession {
 
   /** 十六进制 dump：正常记录为正文（另附前后 RDW），错误条目为跳过的字节 */
   recordDump(entry: number): DumpInfo | undefined {
-    if (entry < 0 || entry >= this.index.count) {
+    if (!Number.isSafeInteger(entry) || entry < 0 || entry >= this.index.count) {
       return undefined;
     }
     const offset = this.index.offsets[entry];

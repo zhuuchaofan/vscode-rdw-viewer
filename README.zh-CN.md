@@ -212,6 +212,7 @@ copybook 总长度与记录长度对不上时，点提示条「⋯」菜单中�
 ```bash
 npm install     # 首次必须执行：安装 TypeScript 等开发依赖
 npm test        # 编译并运行单元测试
+npm run test:webview  # 用本机 Chromium 检查查看和比较界面，默认 /usr/bin/chromium，其他路径用 CHROME_BIN 指定
 npm run compile # 仅编译
 ```
 
@@ -252,3 +253,11 @@ npx vsce package
 - `test/fixtures/examples.ts` 示例文件生成器；`test/integration/` 在真实 VS Code 中运行的测试
 
 `src/extension.ts` 和 `src/ext/` 以外的模块都不依赖 VS Code，测试直接用 `node --test` 运行。
+
+### 表格显示
+
+查看和比较文件时默认显示 FILLER 列，可勾选「隐藏 FILLER 列」临时隐藏。HEX 面板中相邻字段用浅蓝、浅橙区分，选中字段的字节与对应字符同步加深。
+
+单文件查看器的「显示」菜单可分别切换分组表头、数值格式、日期时间和末尾空格标记。前三项默认开启。按记录长度或类型查看时，连续同组字段共用表头，嵌套组以 › 分隔，重复组带序号。文件顺序视图保留原来的三行表头。
+
+金额等数值按字段定义显示符号、小数和千分位。名称以 DATE、BIRTH、UPDATED 等结尾的日期字段会尝试按 YYYYMMDD 或 YYYYMMDDhhmmss 显示，无法识别的日期保留原文。标记末尾空格时，半角显示为 ·，全角显示为 □。悬停可核对格式化前的文本，点击可查看原始字节。显示选项不会改变文件或导出数据。

@@ -73,6 +73,7 @@ export interface InitPayload {
 
 export interface RecRow {
   t: 'rec';
+  zoned?: Record<number, string>;
   /** 条目序号（从 0 开始，文件中的第几条） */
   e: number;
   /** 偏移 */

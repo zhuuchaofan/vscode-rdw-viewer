@@ -1,9 +1,8 @@
-# RDW Viewer — COBOL COPY句で可変長レコードファイルを表示・比較する VS Code 拡張機能
+# RDW Viewer
 
 日本語 | [English](README.en.md) | [中文](README.zh-CN.md)
 
-**RDW（Record Descriptor Word）付きの可変長レコードファイル**を、VS Code 上で表として表示・比較する拡張機能です。
-1 レコードを 1 行とし、**COBOL の COPY句（コピー句・登録集原文）**に従って項目を横に並べ、COMP-3（パック 10 進）・COMP（2 進）・ゾーン 10 進の数値をデコードして表示します。
+COBOL の COPY句に沿って、RDW ファイルを表形式で表示・比較できます。
 
 ![RDW Viewer：COPY句で項目に分けたレコード、セル情報、16 進ダンプ](images/screenshot.png)
 

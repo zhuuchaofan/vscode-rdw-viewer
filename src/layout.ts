@@ -5,6 +5,7 @@ export type ColumnKind = 'field' | 'partial' | 'missing' | 'extra' | 'body';
 
 export interface Column {
   name: string;
+  groupPath?: string;
   /** 属性，如 X(9) */
   pic: string;
   /** 在正文中的起始位置（从 1 开始，即表头的「相対位置」） */
@@ -138,6 +139,8 @@ function column(name: string, pic: string, start: number, len: number, fullLen: 
     signLeading: attrs.signLeading,
     width: widthOf(name, pic, len, kind, attrs),
   };
+  const groupPath = (attrs as Partial<CopyField>).groupPath;
+  if (groupPath) col.groupPath = groupPath;
   if ((attrs as Partial<CopyField>).suspect) {
     col.suspect = true;
   }

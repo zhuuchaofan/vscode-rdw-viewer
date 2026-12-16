@@ -21,7 +21,7 @@
     init: null,
     gen: 0,
     diffOnly: false,
-    hideFiller: true,
+    hideFiller: false,
     cache: new Map(), // 'all' | 'diff' -> Map(blockIndex -> rows[] | 'pending')
     /** 选中：显示行 i、配对 p、点击的一侧和列，以及另一侧的对应列 */
     selected: null, // {i, p, side, col, ca, cb}

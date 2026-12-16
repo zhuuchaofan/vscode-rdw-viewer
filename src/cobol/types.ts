@@ -3,6 +3,7 @@ export type FieldType = 'alnum' | 'num' | 'bin';
 
 export interface CopyField {
   name: string;
+  groupPath?: string;
   /** PIC 原文（大写），二进制类字段会附带 USAGE */
   pic: string;
   /** 在正文中的偏移（从 0 开始） */

@@ -655,6 +655,7 @@ export class CompareSession {
   }
 
   getRows(onlyDiff: boolean, start: number, count: number): CompareRow[] {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) || count <= 0) return [];
     const list = this.list(onlyDiff);
     const rows: CompareRow[] = [];
     for (let i = Math.max(0, start); i < Math.min(list.length, start + count); i++) {

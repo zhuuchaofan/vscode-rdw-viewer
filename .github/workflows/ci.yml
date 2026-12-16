@@ -19,6 +19,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - run: npm run test:webview
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
       - run: npx vsce package
 
   # 在真实的 VS Code 中运行（package.json 的 engines 声明的最低版本和最新稳定版）

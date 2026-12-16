@@ -8,7 +8,7 @@
   'use strict';
   const vscode = acquireVsCodeApi();
 
-  const ROW_H = 20;
+  const ROW_H = 23;
   const BLOCK = 64;
   /** 左侧固定列的宽度（ch）：序号 8 + 偏移 14（可隐藏）+ 状态 3 */
   const leftW = () => (state.showOffset ? 25 : 11);
@@ -33,7 +33,7 @@
     init: null,
     gen: 0,
     view: null,
-    hideFiller: true,
+    hideFiller: false,
     cache: new Map(), // view -> Map(blockIndex -> rows[] | 'pending')
     selected: null, // {view,row,col}
     pending: new Set(),
@@ -41,13 +41,16 @@
     dump: null, // 当前显示的 DumpInfo
   };
   const saved = vscode.getState() || {};
+  const prefs = { groups: true, numbers: true, dates: true, spaces: false, ...saved.display };
   state.showDump = saved.showDump !== false;
   state.dumpH = saved.dumpH || 180;
   state.showOffset = saved.showOffset === true;
-  const saveState = () => vscode.setState({ showDump: state.showDump, dumpH: state.dumpH, showOffset: state.showOffset });
+  const saveState = () => vscode.setState({ display: prefs, showDump: state.showDump, dumpH: state.dumpH, showOffset: state.showOffset });
 
   /* ---------- DOM ---------- */
   const app = document.getElementById('app');
+  app.classList.add('viewer');
+  app.style.setProperty('--row-h', ROW_H + 'px');
   app.innerHTML = [
     '<div id="toolbar"></div>',
     '<div id="tabs"></div>',
@@ -104,11 +107,18 @@
       if (state.hideFiller && hideRegex && key !== ERR_VIEW && hideRegex.test(col.name)) {
         return;
       }
-      const px = colPx(col);
+      let width = col.width;
+      if (prefs.dates && C.dateField(col)) width = Math.max(width, col.len === 14 ? 21 : 12);
+      if (prefs.numbers && C.amountField(col)) {
+        const whole = Math.max(1, col.digits - col.scale);
+        width = Math.max(width, whole + Math.floor((whole - 1) / 3) +
+          (col.scale > 0 ? col.scale + 1 : 0) + (col.signed ? 1 : 0) + 2);
+      }
+      const px = colPx({ ...col, width: Math.min(width, Math.max(col.width, 80)) });
       vis.push({ i, col, px, x: total });
       total += px;
     });
-    const res = { vis, total };
+    const res = { vis, total, grouped: vis.some((v) => v.col.groupPath) };
     colCache.set(key + '|' + state.hideFiller, res);
     return res;
   }
@@ -140,7 +150,9 @@
 
   /** 固定表头的行数：文件顺序视图没有（表头随记录插入），错误视图 1 行，其余 3 行 */
   function hdrRowsOf(view) {
-    return view === ORDER_VIEW ? 0 : view === ERR_VIEW ? 1 : 3;
+    if (view === ORDER_VIEW) return 0;
+    if (view === ERR_VIEW) return 1;
+    return prefs.groups && visibleCols(view).grouped ? 4 : 3;
   }
 
   /* ---------- 视图尺寸 ---------- */
@@ -178,11 +190,21 @@
       `<label title="${esc(S('hideFillerTitle'))}"><input type="checkbox" id="hideFiller" ${state.hideFiller ? 'checked' : ''}>${esc(S('hideFiller'))}</label>` +
       `<label title="${esc(S('offsetToggleTitle'))}"><input type="checkbox" id="showOffset" ${state.showOffset ? 'checked' : ''}>${esc(S('offset'))}</label>` +
       `<label title="${esc(S('dumpToggleTitle'))}"><input type="checkbox" id="showDump" ${state.showDump ? 'checked' : ''}>${esc(S('dumpToggle'))}</label>` +
+      `<button id="display" data-act="more" aria-haspopup="true">${esc(S('display'))} ▾</button>` +
       `<button id="compare" title="${esc(S('compareTitle'))}">${esc(S('compare'))}</button>` +
       `<button id="exportAll" title="${esc(S('exportAllTitle'))}">${esc(S('exportAll'))}</button>` +
       `<label>${esc(S('encoding'))} <select id="enc">${d.encodings
         .map((e) => `<option value="${e}" ${e === d.encoding ? 'selected' : ''}>${e}</option>`)
         .join('')}</select></label>`;
+    const display = document.getElementById('display');
+    display.onclick = () => openMenu(display, Object.keys(prefs).map((act) => ({
+      act, label: (prefs[act] ? '✓  ' : '　 ') + S(act),
+    })), (act) => {
+      prefs[act] = !prefs[act];
+      saveState();
+      resetView(true);
+      display.focus();
+    });
     document.getElementById('hideFiller').onchange = (ev) => {
       state.hideFiller = ev.target.checked;
       resetView(true);
@@ -321,6 +343,9 @@
     if (!$menu.contains(ev.target) && !ev.target.closest('[data-act="more"]')) closeMenu();
   });
   window.addEventListener('blur', closeMenu);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeMenu();
+  });
 
   /** REDEFINES / 01 记录的布局切换（当前分组标签页） */
   function renderLayouts() {
@@ -374,18 +399,31 @@
   function headerRowHtml(key, k, isAbs, top) {
     const { vis } = visibleCols(key);
     const win = colWindow(vis);
-    const label = key === ERR_VIEW ? '#' : [S('hdrName'), S('hdrPic'), S('hdrPos')][k].replace(/ /g, '');
+    const label = key === ERR_VIEW ? '#' : [S('hdrName'), S('hdrPic'), S('gridPos')][k].replace(/ /g, '');
     const gc = state.view === ORDER_VIEW ? groupColor(key) : '';
     let html = `<div class="row hdrrow k${k}${gc}" ${isAbs ? `data-top="${top}"` : ''}>`;
     html += `<div class="c l lh hd">${label}</div>`;
-    return html + padHtml(win.padL) + C.headerCells(vis.slice(win.from, win.to), k) + '</div>';
+    return html + padHtml(win.padL) + C.headerCells(vis.slice(win.from, win.to), k, isAbs ? undefined : state.selected?.col) + '</div>';
   }
 
   /** 固定表头当前渲染的列窗口；横向滚动使窗口变化时重画表头 */
   function hdrWinKey() {
     if (state.view === ORDER_VIEW) return '';
     const w = colWindow(visibleCols(state.view).vis);
-    return state.view + '|' + w.from + '-' + w.to;
+    return state.view + '|' + w.from + '-' + w.to + '|' + state.selected?.col;
+  }
+
+  function groupHeader() {
+    const { vis } = visibleCols(state.view);
+    const win = colWindow(vis);
+    let html = `<div class="row hdrrow groups"><div class="c l lh hd">${esc(S('group'))}</div>` + padHtml(win.padL);
+    for (let j = win.from; j < win.to;) {
+      const name = vis[j].col.groupPath || '';
+      let width = 0;
+      while (j < win.to && (vis[j].col.groupPath || '') === name) width += vis[j++].px;
+      html += `<div class="c hd group-name" data-w="${width}" title="${esc(name)}">${esc(name)}</div>`;
+    }
+    return html + '</div>';
   }
 
   function renderStaticHeader() {
@@ -397,7 +435,8 @@
     $hdr.style.display = '';
     $hdr.style.width = viewWidth();
     const rows = [];
-    for (let k = 0; k < hdrRowsOf(state.view); k++) rows.push(headerRowHtml(state.view, k, false));
+    if (hdrRowsOf(state.view) === 4) rows.push(groupHeader());
+    for (let k = 0; k < Math.min(3, hdrRowsOf(state.view)); k++) rows.push(headerRowHtml(state.view, k, false));
     $hdr.innerHTML = rows.join('');
     applyLayout($hdr);
     state.hdrWin = hdrWinKey();
@@ -434,7 +473,8 @@
       const num = isNumeric(col) && col.kind !== 'missing' ? ' num' : '';
       const dim = FILLER_RE.test(col.name) || col.kind === 'extra' ? ' dim' : '';
       const blank = !isErr && text.trim() === '' ? ' blank' : '';
-      const body = isErr ? esc(text) : cellHtml(text, col);
+      const value = isErr || isW ? text : C.displayText(text, col, prefs, row.zoned?.[ci]);
+      const body = isErr ? esc(text) : cellHtml(value, col, prefs.spaces);
       html += `<div class="c f${isW ? ' w' : ''}${sel}${num}${dim}${blank}" data-w="${px}" data-r="${i}" data-c="${ci}" title="${esc(plainSeg(text))}">${body}</div>`;
     }
     return html + '</div>';
@@ -468,7 +508,7 @@
   }
 
   function draw() {
-    if (!state.init || !state.view) return;
+    if (!state.init || !state.view || !viewCount(state.view)) return;
     const view = state.view;
     const n = viewCount(view);
     const hdrH = hdrRowsOf(view) * ROW_H;
@@ -523,10 +563,19 @@
   }
 
   function renderDump() {
-    $split.style.display = state.showDump ? '' : 'none';
-    $dump.style.display = state.showDump ? '' : 'none';
-    if (!state.showDump) return;
     const d = state.dump;
+    const visible = state.showDump && d && d.entry === state.selEntry;
+    const opening = visible && $dump.style.display === 'none';
+    $split.style.display = $dump.style.display = visible ? '' : 'none';
+    if (!visible) return;
+    // 首次展开时，不能让底部面板盖住刚点击的记录。
+    if (opening && state.selected) {
+      const bottom = (hdrRowsOf(state.view) + state.selected.row + 1) * ROW_H;
+      const overflow = bottom - $scroller.scrollTop - $scroller.clientHeight;
+      if (overflow > 0 && overflow <= $dump.offsetHeight + $split.offsetHeight) {
+        $scroller.scrollTop += overflow;
+      }
+    }
     const selCol = d && state.selected && state.selEntry === d.entry ? state.selected.col : undefined;
     $dump.innerHTML = C.dumpHtml(d, { selCol, empty: S('dumpEmptyHint') });
     C.applyLayout($dump);
@@ -562,7 +611,7 @@
   /* ---------- 事件 ---------- */
   C.refreshMetrics($scroller);
   $scroller.addEventListener('scroll', scheduleDraw, { passive: true });
-  window.addEventListener('resize', scheduleDraw);
+  new ResizeObserver(scheduleDraw).observe($scroller);
 
   $rows.addEventListener('click', (ev) => {
     const el = ev.target.closest('.c.f');
@@ -580,7 +629,11 @@
     const sameEntry = state.dump && state.selEntry === row.e;
     state.selEntry = row.e;
     if (sameEntry) renderDump();
-    else requestDump(row.e);
+    else {
+      state.dump = null;
+      $dump.replaceChildren();
+      requestDump(row.e);
+    }
     if (row.t === 'err') {
       $cellbar.innerHTML = state.selRec + `<span class="name">${esc(ERR_COLUMNS[colIdx].name)}</span><span class="value">${esc(row.c[colIdx])}</span>`;
     } else {

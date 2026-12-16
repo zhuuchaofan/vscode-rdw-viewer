@@ -81,21 +81,45 @@
   };
 
   /** 单元格内容：自动识别的正文 / 文字（标出空白）/ 解码后的数值 */
-  C.cellHtml = (text, col) => {
+  // 只识别有日期含义的字段，避免误改 8 位编号。
+  C.dateField = (col) => /(?:^|[-_])(?:DATE|DATETIME|BIRTH|BIRTHDAY|DOB|UPDATED|CREATED|TIMESTAMP|YYYYMMDD|YMD)(?:\([\d,]+\))?$|日付$|年月日$|日時$/i.test(col.name);
+  C.amountField = (col) => C.isNumeric(col) && (col.scale || col.signed ||
+    /(?:^|[-_])(?:AMOUNT|AMT|PRICE|QTY|TOTAL|BALANCE|POINTS?|LIMIT|COUNT|COST|TAX|SUM)(?:\([\d,]+\))?$|金額$|数量$|残高$/i.test(col.name));
+
+  C.displayText = (text, col, prefs, zoned) => {
+    if (col.kind !== 'field' || col.suspect) return text;
+    if (prefs.dates && C.dateField(col) && !col.scale) {
+      const m = /^(\d{4})(\d{2})(\d{2})(?:(\d{2})(\d{2})(\d{2}))?$/.exec(text.trimEnd());
+      if (!m) return text;
+      const [, y, mo, day, h, min, sec] = m;
+      const days = new Date(Date.UTC(+y, +mo, 0)).getUTCDate();
+      if (+y < 100 || +mo < 1 || +mo > 12 || +day < 1 || +day > days ||
+          (h && (+h > 23 || +min > 59 || +sec > 59))) return text;
+      return `${y}-${mo}-${day}` + (h ? ` ${h}:${min}:${sec}` : '');
+    }
+    if (prefs.numbers && C.amountField(col)) {
+      // 不转成浮点数，保留符号、长整型精度和末尾的 0。
+      const m = /^([+-]?)(\d+)(\.\d+)?$/.exec(zoned ?? text);
+      if (m) return m[1] + m[2].replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (m[3] || '');
+    }
+    return text;
+  };
+
+  C.cellHtml = (text, col, spaces = true) => {
     if (col.kind === 'body') return segHtml(text);
     if (col.type === 'bin' || col.kind === 'missing') return esc(text);
-    return textHtml(text);
+    return textHtml(spaces ? text : text.replace(/[ 　]+$/, ''));
   };
 
   /** 表头行的单元格（k=0..2：项目名 / 属性 / 相对位置） */
-  C.headerCells = (vis, k) => {
+  C.headerCells = (vis, k, selectedCol = -1) => {
     let html = '';
-    for (const { col, px } of vis) {
+    for (const { col, px, i } of vis) {
       const cls = (k === 0 ? '' : k === 1 ? ' pic' : ' pos') + (C.isNumeric(col) ? ' num' : '');
       const text = k === 0 ? col.name : k === 1 ? col.pic : col.start || '';
       const dim = C.FILLER_RE.test(col.name) || col.kind === 'extra' ? ' dim' : '';
       const suspect = col.suspect ? ' suspect' : '';
-      html += `<div class="c hd${cls}${dim}${suspect} ${col.kind}" data-w="${px}" title="${esc(text)}">${esc(text)}</div>`;
+      html += `<div class="c hd${i === selectedCol ? ' active-field' : ''}${cls}${dim}${suspect} ${col.kind}" data-w="${px}" title="${esc(text)}">${esc(text)}</div>`;
     }
     return html;
   };
