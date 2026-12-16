@@ -19,6 +19,8 @@ export interface ByteSource {
    * 如需长期持有，调用方应自行拷贝。
    */
   read(offset: number, length: number): Uint8Array;
+  /** 顺序扫描时可复用调用方提供的缓冲区，不淘汰随机读取的缓存页。 */
+  readInto?(offset: number, target: Uint8Array): void;
   /** 读取 offset 处的小端 uint16（可选的快速路径：不创建子数组；超出范围的字节按 0 计） */
   u16le?(offset: number): number;
   /** 释放底层文件描述符（内存源为空操作；可重复调用） */
@@ -124,6 +126,19 @@ export class PagedFileSource implements ByteSource {
     return this.pages.size;
   }
 
+  readInto(offset: number, target: Uint8Array): void {
+    if (this.closed) throw new Error('File is closed');
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset + target.length > this.size) {
+      throw new RangeError('Invalid file range');
+    }
+    let done = 0;
+    while (done < target.length) {
+      const n = fs.readSync(this.fd, target, done, target.length - done, offset + done);
+      if (!n) throw new Error('Unexpected end of file at ' + (offset + done));
+      done += n;
+    }
+  }
+
   private getPage(pageIdx: number): CachePage {
     const hit = this.pages.get(pageIdx);
     if (hit) {
@@ -178,7 +193,9 @@ export class PagedFileSource implements ByteSource {
     const endPage = Math.floor((offset + len - 1) / this.pageSize);
 
     if (startPage === endPage) {
-      const p = this.getPage(startPage);
+      const p = this.hotIdx === startPage ? this.hot! : this.getPage(startPage);
+      this.hotIdx = startPage;
+      this.hot = p;
       const inPage = offset - startPage * this.pageSize;
       return p.data.subarray(inPage, Math.min(inPage + len, p.validLen));
     }

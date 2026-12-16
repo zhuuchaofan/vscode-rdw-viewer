@@ -2,7 +2,7 @@
 import * as vscode from 'vscode';
 import { setLocale } from './i18n';
 import { EDITOR_VIEW_TYPE } from './ext/config';
-import { RdwEditorProvider, openViewer } from './ext/viewer';
+import { RdwEditorProvider, openFixed, openViewer } from './ext/viewer';
 import { openCompare } from './ext/compareView';
 
 export function activate(ctx: vscode.ExtensionContext): void {
@@ -14,6 +14,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       supportsMultipleEditorsPerDocument: false,
     }),
     vscode.commands.registerCommand('rdwViewer.open', (uri?: vscode.Uri) => openViewer(ctx, uri)),
+    vscode.commands.registerCommand('rdwViewer.openFixed', (uri?: vscode.Uri) => openFixed(ctx, uri)),
     // エクスプローラーで 2 ファイルを選択した場合は uris に両方が入る
     vscode.commands.registerCommand('rdwViewer.compare', (uri?: vscode.Uri, uris?: vscode.Uri[]) => {
       const list = (uris ?? []).filter((u) => u instanceof vscode.Uri);

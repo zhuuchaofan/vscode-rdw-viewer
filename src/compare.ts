@@ -234,6 +234,66 @@ export class CompareSession {
     this.inline = s.inline;
   }
 
+  /** 固定长单布局按序号比较。两侧记录位置相同，整块相同时直接跳过。 */
+  private *compareFixed(length: number, crlf: boolean): Generator<number, CompareState> {
+    const { a, b } = this;
+    const na = a.index.count - a.index.errors.size;
+    const nb = b.index.count - b.index.errors.size;
+    const n = Math.max(na, nb);
+    const common = Math.min(na, nb);
+    const all = new Int32Array(n);
+    const st = new Uint8Array(n);
+    const stride = length + (crlf ? 2 : 0);
+    const batch = Math.min(CHUNK, Math.max(1, Math.floor(262144 / stride)));
+    const reader = (session: RdwSession) => {
+      const src = session.source;
+      const buf = src.readInto ? Buffer.allocUnsafe(batch * stride) : undefined;
+      return (off: number, size: number) => {
+        if (buf) {
+          const part = buf.subarray(0, size);
+          src.readInto!(off, part);
+          return part;
+        }
+        const bytes = src.read(off, size);
+        if (bytes.length !== size) throw new Error('Unexpected end of file at ' + off);
+        return Buffer.from(bytes.buffer, bytes.byteOffset, size);
+      };
+    };
+    const readA = reader(a);
+    const readB = reader(b);
+    let changed = 0;
+    for (let lo = 0; lo < n; lo += batch) {
+      const end = Math.min(n, lo + batch);
+      for (let p = lo; p < end; p++) all[p] = p;
+      if (lo < common) {
+        const until = Math.min(end, common);
+        // 最后一条可以没有 CRLF。中间的 CRLF 在建索引时已校验。
+        const size = (until - lo - 1) * stride + length;
+        const left = readA(lo * stride, size);
+        const right = readB(lo * stride, size);
+        if (!left.equals(right)) {
+          for (let p = lo, at = 0; p < until; p++, at += stride) {
+            if (left.compare(right, at, at + length, at, at + length) !== 0) {
+              st[p] = ST_CHG;
+              changed++;
+            }
+          }
+        }
+      }
+      yield 0.95 * end / n;
+    }
+    st.fill(na > nb ? ST_A : ST_B, common);
+    const diff = new Int32Array(changed + n - common);
+    for (let p = 0, j = 0; p < n; p++) if (st[p] !== ST_SAME) diff[j++] = p;
+    const side = (size: number) => size === n ? all : all.slice().fill(-1, size);
+    return {
+      mode: 'index', keys: [], ignore: [], pa: side(na), pb: side(nb), st, all, diff,
+      stats: { pairs: n, same: common - changed, chg: changed, a: na - common, b: nb - common, noKeyA: 0, noKeyB: 0 },
+      comboOf: new Int32Array(n), inline: false,
+      combos: n ? [{ ga: a.groups[0]?.key ?? null, gb: b.groups[0]?.key ?? null }] : [],
+    };
+  }
+
   /** 比较的主体：每处理一批记录 yield 一次进度（0~1），结束时返回结果 */
   private *compute(reqMode: MatchMode, reqKeys: KeyPart[], reqIgnore: string[]): Generator<number, CompareState> {
     const mode: MatchMode = reqMode === 'key' && reqKeys.length > 0 ? 'key' : 'index';
@@ -242,6 +302,13 @@ export class CompareSession {
     const keys = mode === 'key' ? reqKeys.map((k) => ({ ...k })) : [];
     const A = this.a;
     const B = this.b;
+    const fa = A.index.fixed;
+    const fb = B.index.fixed;
+    if (mode === 'index' && !ignore.length && fa && fb && fa.length === fb.length &&
+        fa.crlf === fb.crlf && fa.length <= 262144 && A.groups.length <= 1 && B.groups.length <= 1 &&
+        A.source !== B.source) {
+      return yield* this.compareFixed(fa.length, fa.crlf);
+    }
     const bufA = A.raw;
     const bufB = B.raw;
     // 内存模式下直接用整块 Buffer.compare（原生 memcmp）；分页大文件模式下按需分页读取并用原生 Buffer.compare 比较

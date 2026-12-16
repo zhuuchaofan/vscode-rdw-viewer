@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { ByteSource, MemorySource, PagedFileSource } from '../source';
 import { RdwSession, Group } from '../session';
-import { RdwIndex, scanRdw, scanRdwAsync } from '../rdw';
+import { FixedFormat, RdwIndex, scanRdw, scanRdwAsync } from '../rdw';
 import { Copybook } from '../copybook';
 import { t, uiStrings } from '../i18n';
 import { EDITOR_VIEW_TYPE, thresholds, config } from './config';
@@ -34,7 +34,13 @@ export interface LoadedSession {
   dispose: () => void;
 }
 
+export interface FixedOpen {
+  format: FixedFormat;
+  copy?: { name: string; copybook: Copybook };
+}
+
 export interface LoadOptions {
+  fixed?: FixedOpen;
   /**
    * 允许逐步打开：大文件扫描超过 thresholds.partialAfterMs 时，先用已扫描的开头部分建立会话并返回，
    * 其余部分在后台继续扫描（自定义编辑器使用；比较等需要完整数据的场合不使用）。
@@ -53,6 +59,7 @@ export async function loadSession(
   loadOpts: LoadOptions = {}
 ): Promise<LoadedSession | undefined> {
   const fileName = path.basename(uri.fsPath);
+  const fixed = loadOpts.fixed;
   let source: ByteSource;
   try {
     if (uri.scheme === 'file') {
@@ -72,6 +79,7 @@ export async function loadSession(
 
   const cfg = config();
   const sessionOpts = {
+    get initialCopybook() { return fixed?.copy; },
     encoding: cfg.encoding,
     mismatch: cfg.mismatch,
     binaryEndian: cfg.binaryEndian,
@@ -87,7 +95,7 @@ export async function loadSession(
   let first: { index: RdwIndex; partial: boolean } | undefined;
   let resumeScan = () => {};
   try {
-    if (source.size >= thresholds.scanProgress) {
+    if (source.size >= thresholds.scanProgress || (fixed && source.size / fixed.format.length >= 1_000_000)) {
       let onSnapshot: ((idx: RdwIndex) => Promise<void>) | undefined;
       const snapshot = new Promise<RdwIndex>((resolve) => {
         // 交出开头部分后，扫描暂停到界面用它建立好会话（resumeScan）为止
@@ -123,7 +131,7 @@ export async function loadSession(
                   onSnapshot: loadOpts.progressive ? onSnapshot : undefined,
                   snapshotAfterMs: thresholds.partialAfterMs,
                   sliceMs: thresholds.scanSliceMs,
-                })
+                }, fixed?.format)
               );
             } catch (e) {
               reject(e);
@@ -141,7 +149,7 @@ export async function loadSession(
       }
       first = 'snap' in r ? { index: r.snap, partial: true } : { index: r, partial: false };
     } else {
-      first = { index: scanRdw(source), partial: false };
+      first = { index: scanRdw(source, fixed?.format), partial: false };
     }
   } catch (e) {
     source.close();
@@ -151,7 +159,7 @@ export async function loadSession(
 
   let current = new RdwSession(source, fileName, sessionOpts, first.index);
   const folder = vscode.workspace.getWorkspaceFolder(uri) ?? vscode.workspace.workspaceFolders?.[0];
-  const store = new MappingStore(ctx, folder);
+  const store = new MappingStore(ctx, folder, !!fixed);
 
   // 会改变会话状态的操作按顺序执行（扫描完成后替换会话也排在其中）
   let queue: Promise<unknown> = Promise.resolve();
@@ -198,13 +206,17 @@ export async function loadSession(
     // 先确定分组（判别字段），再为每个分组加载 copybook
     const lengths = new Set(activeSession.groups.map((g) => g.length));
     for (const len of lengths) {
-      const d = mapCfg.discriminators[String(len)];
+      const d = fixed?.copy ? undefined : mapCfg.discriminators[String(len)];
       activeSession.setDiscriminator(len, d ? { start: d.start, length: d.length, type: d.type } : null);
     }
     // 没有保存设置的长度：工作区中总长度一致的 copybook 只有一个时自动选择（不保存）
     let candidates: Array<{ uri: vscode.Uri; total: number }> | undefined;
     for (const g of [...activeSession.groups]) {
       activeSession.setLayoutSelection(g.length, mapCfg.layouts[layoutKey(g.length, g.value)] ?? {}, g.value);
+      if (fixed?.copy && g.value === undefined) {
+        if (g.copybook !== fixed.copy) activeSession.setCopybook(g.length, fixed.copy);
+        continue;
+      }
       const stored =
         g.value === undefined ? mapCfg.copybooks[String(g.length)] : mapCfg.discriminators[String(g.length)]?.copybooks[g.value];
       if (stored === undefined && g.value === undefined) {
@@ -328,7 +340,8 @@ function attachViewerPanel(
   ctx: vscode.ExtensionContext,
   panel: vscode.WebviewPanel,
   uri: vscode.Uri,
-  loaded: LoadedSession
+  loaded: LoadedSession,
+  fixed?: FixedOpen
 ): vscode.Disposable {
   const { store, applyMapping, serial } = loaded;
   const web = panel.webview;
@@ -377,7 +390,7 @@ function attachViewerPanel(
         web.postMessage({ type: 'dump', info: session.recordDump(Number(msg.e)) ?? null });
         break;
       case 'compare':
-        await openCompare(ctx, uri);
+        await openCompare(ctx, uri, undefined, fixed);
         break;
       case 'chooseCopybook': {
         const g = session.groupByKey(msg.g);
@@ -385,6 +398,7 @@ function attachViewerPanel(
         const picked = await pickCopybook(g.length, store, g.value);
         if (picked) {
           await store.setCopybook(g.length, g.value, picked);
+          if (fixed) fixed.copy = undefined;
           await applyMapping();
           sendInit();
         }
@@ -401,6 +415,7 @@ function attachViewerPanel(
         const g = session.groupByKey(msg.g);
         if (!g) break;
         await store.setCopybook(g.length, g.value, undefined);
+        if (fixed) fixed.copy = undefined;
         await applyMapping();
         sendInit();
         break;
@@ -413,6 +428,7 @@ function attachViewerPanel(
         const d = await pickDiscriminator(loaded.session, g);
         if (d) {
           await store.setDiscriminator(g.length, d);
+          if (fixed) fixed.copy = undefined;
           await applyMapping();
           sendInit();
         }
@@ -516,4 +532,62 @@ export async function openViewer(ctx: vscode.ExtensionContext, target?: vscode.U
     return;
   }
   await vscode.commands.executeCommand('vscode.openWith', uri, EDITOR_VIEW_TYPE);
+}
+
+async function chooseFixed(): Promise<FixedOpen | undefined> {
+  const style = await vscode.window.showQuickPick([
+    { label: t('fixed.raw'), crlf: false },
+    { label: t('fixed.crlf'), crlf: true },
+  ], { title: t('fixed.format') });
+  if (!style) return;
+  const { crlf } = style;
+  const method = await vscode.window.showQuickPick([
+    { label: t('fixed.manual'), manual: true },
+    { label: t('fixed.copy'), manual: false },
+  ], { title: t('fixed.length') });
+  if (!method) return;
+  if (method.manual) {
+    const value = await vscode.window.showInputBox({
+      prompt: t('fixed.length'),
+      validateInput: s => /^\d+$/.test(s.trim()) && +s > 0 && +s <= 0xffffffff ? null : t('fixed.invalid'),
+    });
+    return value === undefined ? undefined : { format: { length: Number(value), crlf } };
+  }
+
+  const [uri] = await vscode.window.showOpenDialog({ canSelectMany: false, title: t('fixed.copy') }) ?? [];
+  if (!uri) return;
+  const copybook = await loadCopybook(uri);
+  const records = copybook.records.filter(r => r.trust !== 'untrusted' && r.totalLength > 0);
+  const lengths = [...new Set(records.map(r => r.totalLength))];
+  if (!lengths.length) throw new Error(t('fixed.unknown'));
+  const length = lengths.length === 1 ? lengths[0] : (await vscode.window.showQuickPick(
+    lengths.map(n => ({ label: n + ' B', description: records.filter(r => r.totalLength === n).map(r => r.name).join(', '), n })),
+    { title: t('fixed.length') }
+  ))?.n;
+  if (length === undefined) return;
+  return { format: { length, crlf }, copy: { name: path.basename(uri.fsPath), copybook } };
+}
+
+export async function openFixed(ctx: vscode.ExtensionContext, target?: vscode.Uri): Promise<void> {
+  const uri = target ?? (await vscode.window.showOpenDialog({ canSelectMany: false, title: t('ui.fixed') }))?.[0];
+  if (!uri) return;
+  try {
+    const fixed = await chooseFixed();
+    if (!fixed) return;
+    const loaded = await loadSession(ctx, uri, undefined, { fixed, progressive: true });
+    if (!loaded) return;
+    let panel: vscode.WebviewPanel | undefined;
+    try {
+      panel = vscode.window.createWebviewPanel('rdwViewer.fixed', `${t('ui.fixed')}: ${loaded.fileName}`,
+        vscode.ViewColumn.Active, { retainContextWhenHidden: true });
+      const sub = attachViewerPanel(ctx, panel, uri, loaded, fixed);
+      panel.onDidDispose(() => { sub.dispose(); loaded.dispose(); });
+    } catch (e) {
+      panel?.dispose();
+      loaded.dispose();
+      throw e;
+    }
+  } catch (e) {
+    vscode.window.showErrorMessage(t('ext.readFailed', { error: (e as Error).message }));
+  }
 }

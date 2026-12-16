@@ -1,7 +1,8 @@
 {
   "displayName": "RDW Viewer – COBOL COPY句（Copybook）データビューアー",
   "editor.displayName": "RDW Viewer",
-  "description": "RDW 付き可変長レコードファイルを COBOL の COPY句で項目に分けて表示・比較。COMP-3（パック 10 進）/ COMP / ゾーン 10 進と Shift_JIS をデコードし、16 進ダンプ、2 ファイルの比較、CSV / TSV エクスポートに対応（富士通 NetCOBOL 形式） / View and compare RDW variable-length record files with COBOL copybooks.",
+  "description": "固定長・RDW 付き可変長レコードファイルを COBOL の COPY句で項目に分けて表示・比較。COMP-3（パック 10 進）/ COMP / ゾーン 10 進と Shift_JIS をデコードし、16 進ダンプ、2 ファイルの比較、CSV / TSV エクスポートに対応（富士通 NetCOBOL 形式） / View and compare RDW variable-length record files with COBOL copybooks.",
+  "command.openFixed": "RDW Viewer で固定長ファイルを開く",
   "command.open": "RDW Viewer で開く",
   "config.title": "RDW Viewer",
   "config.encoding": "レコード本体の既定の文字コード（WHATWG のエンコーディング名。例：shift_jis、utf-8、euc-jp）。",

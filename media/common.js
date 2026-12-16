@@ -168,7 +168,7 @@
     } else {
       head =
         `<span>${esc(S('dumpRecord', { n: info.entry + 1, off: offHex, len: n }))}</span>` +
-        `<span class="drdw" title="${esc(S('dumpRdwTitle'))}">RDW ${esc(info.front)} … ${esc(info.back)}</span>`;
+        (info.front === null ? '' : `<span class="drdw" title="${esc(S('dumpRdwTitle'))}">RDW ${esc(info.front)} … ${esc(info.back)}</span>`);
     }
     const lines = [];
     let ruler = '<span class="doff"></span><span class="dhex">';

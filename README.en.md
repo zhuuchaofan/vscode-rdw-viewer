@@ -2,7 +2,7 @@
 
 [日本語](README.md) | English | [中文](README.zh-CN.md)
 
-View, decode and compare **variable-length record files with RDW (Record Descriptor Word)** directly in VS Code.
+View, decode and compare **fixed-length files and variable-length files with RDW (Record Descriptor Word)** directly in VS Code.
 Each record becomes one row, split into columns by your **COBOL copybook (COPY句)**, with COMP-3 / COMP / zoned decimal values decoded.
 
 ![RDW Viewer: records split into copybook fields, with cell details and a hex dump](images/screenshot.png)
@@ -29,7 +29,13 @@ Batch data produced by COBOL programs is hard to read in a text editor: records 
 - **CSV / TSV export**: per tab or all tabs, Shift_JIS or UTF-8 with BOM.
 - **Large files**: local files are read page by page instead of all at once, with progress and cancel.
 
-## Supported file format
+## Supported file formats
+
+### Fixed length
+
+Right-click a file and select **RDW Viewer で固定長ファイルを開く**. Choose the first option for contiguous records or the second for CRLF. Enter the record size in bytes, excluding CRLF, or choose a copybook to derive it. The last CRLF is optional. An incomplete record or missing separator stops parsing and puts the remaining bytes in the error view. Compare from the viewer to apply the same format and length to both files.
+
+### Variable length (RDW)
 
 ```text
 [RDW 4 bytes][record body N bytes][RDW 4 bytes]
@@ -41,7 +47,7 @@ Batch data produced by COBOL programs is hard to read in a text editor: records 
 
 Numeric decoding follows **Fujitsu NetCOBOL**'s internal representation by default. Mainframe data that has already been converted from EBCDIC can be read by switching `binaryEndian` / `comp5Endian` to `big` and `floatFormat` to `ibm`.
 
-Not supported: the IBM z/OS RDW layout (big-endian, leading RDW only), raw EBCDIC text, and fixed-length files without RDW.
+Not supported: the IBM z/OS RDW layout (big-endian, leading RDW only) and raw EBCDIC text.
 
 ## Installation
 

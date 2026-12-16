@@ -31,11 +31,17 @@ export const layoutKey = (length: number, value?: string) => (value === undefine
 export class MappingStore {
   constructor(
     private readonly ctx: vscode.ExtensionContext,
-    private readonly folder: vscode.WorkspaceFolder | undefined
+    private readonly folder: vscode.WorkspaceFolder | undefined,
+    private readonly fixed = false
   ) {}
 
   private get file(): vscode.Uri | undefined {
-    return this.folder ? vscode.Uri.joinPath(this.folder.uri, ...MAPPING_FILE) : undefined;
+    const file = this.fixed ? 'rdw-viewer-fixed.json' : MAPPING_FILE[1];
+    return this.folder ? vscode.Uri.joinPath(this.folder.uri, MAPPING_FILE[0], file) : undefined;
+  }
+
+  private get globalKey(): string {
+    return this.fixed ? GLOBAL_KEY + '.fixed' : GLOBAL_KEY;
   }
 
   private static normalize(raw: unknown): MappingConfig {
@@ -54,7 +60,7 @@ export class MappingStore {
   async read(): Promise<MappingConfig> {
     const file = this.file;
     if (!file) {
-      return MappingStore.normalize(this.ctx.globalState.get(GLOBAL_KEY));
+      return MappingStore.normalize(this.ctx.globalState.get(this.globalKey));
     }
     try {
       return MappingStore.normalize(JSON.parse(new TextDecoder().decode(await vscode.workspace.fs.readFile(file))));
@@ -66,7 +72,7 @@ export class MappingStore {
   private async write(cfg: MappingConfig): Promise<void> {
     const file = this.file;
     if (!file) {
-      await this.ctx.globalState.update(GLOBAL_KEY, cfg);
+      await this.ctx.globalState.update(this.globalKey, cfg);
       return;
     }
     await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(this.folder!.uri, MAPPING_FILE[0]));

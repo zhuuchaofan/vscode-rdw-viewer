@@ -1,5 +1,17 @@
 /** 界面文字：中文。键的集合以这个文件为准（MessageKey）。 */
 export const zh = {
+  'ui.fixed': '固定长',
+  'fixed.raw': '固定长（无换行）',
+  'fixed.crlf': '固定长 + CRLF',
+  'fixed.format': '选择记录格式',
+  'fixed.manual': '手动输入记录长度',
+  'fixed.copy': '从 Copybook 获取记录长度',
+  'fixed.length': '正文长度（字节，不含 CRLF）',
+  'fixed.invalid': '请输入 1 到 4294967295 之间的整数字节数',
+  'fixed.unknown': 'Copybook 中没有可确定长度的记录定义，请手动输入长度',
+  'fixed.short': '记录需要 {length} 字节，末尾只剩 {remain} 字节',
+  'fixed.separator': '偏移 {off} 处缺少 CRLF，已停止解析，请检查记录长度和格式',
+
   // ---- RDW 扫描 ----
   'rdw.resynced': '{msg}；已跳过 {n} 字节，在偏移 {off} 重新找到记录边界',
   'rdw.noResync': '{msg}；此后无法重新找到有效的记录边界，剩余 {n} 字节未解析',

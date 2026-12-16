@@ -181,6 +181,7 @@
     const sizeKB = d.size >= 1048576 ? (d.size / 1048576).toFixed(1) + ' MB' : (d.size / 1024).toFixed(1) + ' KB';
     $toolbar.innerHTML =
       `<span class="file">${esc(d.fileName)}</span>` +
+      (d.fixed ? `<span class="meta">${esc(S('fixed'))} · ${d.fixed.length} B${d.fixed.crlf ? ' + CRLF' : ''}</span>` : '') +
       (d.version ? `<span class="meta">v${esc(d.version)}</span>` : '') +
       `<span class="meta">${sizeKB} · ${esc(S('records', { n: d.total - d.errorCount }))}` +
       (d.errorCount ? ` · <span class="st-err">${esc(S('errors', { n: d.errorCount }))}</span>` : '') +

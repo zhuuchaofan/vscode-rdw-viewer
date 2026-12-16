@@ -94,6 +94,8 @@ export const state = {
   /** 模拟用户的选择：快速选择（返回选中的项目）、保存对话框（返回保存位置） */
   answers: {} as {
     quickPick?: (items: Array<{ label: string; picked?: boolean }>, opts: { canPickMany?: boolean; title?: string }) => unknown;
+    input?: string;
+    openDialog?: () => Uri[] | undefined;
     saveDialog?: () => Uri | undefined;
   },
   reset(): void {
@@ -111,11 +113,11 @@ export const window = {
   showErrorMessage: async (m: string) => void state.errors.push(m),
   showInformationMessage: async (m: string) => void state.infos.push(m),
   showWarningMessage: async () => undefined,
-  showOpenDialog: async () => undefined,
+  showOpenDialog: async () => state.answers.openDialog?.(),
   showSaveDialog: async () => state.answers.saveDialog?.(),
   showQuickPick: async (items: Array<{ label: string; picked?: boolean }>, opts: { canPickMany?: boolean; title?: string } = {}) =>
     state.answers.quickPick?.(await items, opts),
-  showInputBox: async () => undefined,
+  showInputBox: async () => state.answers.input,
   showTextDocument: async () => undefined,
   withProgress: <T>(_opts: unknown, task: (p: { report: (v: unknown) => void }, token: unknown) => Thenable<T>) =>
     task({ report: () => state.onProgressReport?.() }, state.progressToken),

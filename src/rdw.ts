@@ -11,7 +11,13 @@
 import { t } from './i18n';
 import { ByteSource, toByteSource } from './source';
 
+export interface FixedFormat {
+  length: number;
+  crlf: boolean;
+}
+
 export interface RdwIndex {
+  fixed?: FixedFormat;
   /** 文件总字节数 */
   size: number;
   /** 条目总数（含错误条目） */
@@ -198,9 +204,92 @@ function chainValidAt(src: ByteSource, raw: Uint8Array | undefined, size: number
   return next === size || validAt(src, raw, size, next) >= 0 || truncatedTailAt(src, raw, size, next);
 }
 
-/**
- * 分批扫描生成器：供同步 scanRdw 与异步可取消 scanRdwAsync 共用同一套逻辑。
- */
+/** 固定长只有文件末尾可能出现错误。普通查看按步长寻址，兼容数组仅在调用方显式读取时展开。 */
+function fixedIndex(size: number, fixed: FixedFormat, valid: number, error?: string): RdwIndex {
+  const stride = fixed.length + (fixed.crlf ? 2 : 0);
+  const errors = new Map<number, string>();
+  if (error) {
+    for (let pos = valid * stride; pos < size; pos += 0xffffffff) errors.set(valid + errors.size, error);
+  }
+  const count = valid + errors.size;
+  let offsets: Float64Array | undefined;
+  let lengths: Uint32Array | undefined;
+  let flags: Uint8Array | undefined;
+  return {
+    size, fixed, count, errors,
+    get offsets() {
+      if (!offsets) {
+        offsets = new Float64Array(count);
+        for (let i = 0; i < count; i++) offsets[i] = fixedOffset(fixed, valid, i);
+      }
+      return offsets;
+    },
+    get lengths() {
+      if (!lengths) {
+        lengths = new Uint32Array(count).fill(fixed.length, 0, valid);
+        for (let i = valid; i < count; i++) lengths[i] = Math.min(0xffffffff, size - fixedOffset(fixed, valid, i));
+      }
+      return lengths;
+    },
+    get isError() {
+      return flags ??= new Uint8Array(count).fill(1, valid);
+    },
+  };
+}
+
+export function fixedOffset(fixed: FixedFormat, valid: number, entry: number): number {
+  const stride = fixed.length + (fixed.crlf ? 2 : 0);
+  return entry < valid ? entry * stride : valid * stride + (entry - valid) * 0xffffffff;
+}
+
+/** 无换行时无需逐条扫描。CRLF 只检查指定边界，正文中的控制字符不会切断记录。 */
+function* scanFixed(src: ByteSource, format: FixedFormat, onBuilder?: (snapshot: () => RdwIndex) => void): Generator<number, RdwIndex> {
+  const fixed = { ...format };
+  const { length, crlf } = fixed;
+  if (!Number.isSafeInteger(length) || length < 1 || length > 0xffffffff) {
+    throw new RangeError(t('fixed.invalid'));
+  }
+  const size = src.size;
+  const stride = length + (crlf ? 2 : 0);
+  const full = Math.floor(size / stride);
+  const remain = size % stride;
+  let checked = 0;
+  onBuilder?.(() => fixedIndex(size, fixed, checked));
+  if (crlf) {
+    // 仅在步长较小时成块读取；超长记录只读边界处的两个字节。
+    const batch = Math.min(SCAN_CHECK_RECORDS, Math.max(1, Math.floor(262144 / stride)));
+    const buffer = src.readInto && batch > 1 ? new Uint8Array(batch * stride) : undefined;
+    let nextYield = SCAN_CHECK_RECORDS;
+    while (checked < full) {
+      const n = Math.min(batch, full - checked);
+      const start = checked * stride;
+      if (buffer) src.readInto!(start, n === batch ? buffer : buffer.subarray(0, n * stride));
+      const bytes = buffer ?? src.raw;
+      for (let i = 0; i < n; i++) {
+        const pos = i * stride + length;
+        const at = buffer ? pos : start + pos;
+        if (bytes ? bytes[at] !== 13 || bytes[at + 1] !== 10 : u16At(src, undefined, at) !== 0x0a0d) {
+          return fixedIndex(size, fixed, checked + i, t('fixed.separator', { off: hex(start + pos) }));
+        }
+      }
+      checked += n;
+      if (checked >= nextYield) {
+        yield checked * stride / size;
+        nextYield = checked + SCAN_CHECK_RECORDS;
+      }
+    }
+  } else if (onBuilder && full >= SCAN_CHECK_RECORDS) {
+    // 保留异步进度、取消和首批快照的机会，不遍历余下记录。
+    checked = SCAN_CHECK_RECORDS;
+    yield checked * stride / size;
+  }
+  if (!remain) return fixedIndex(size, fixed, full);
+  if (remain === length) return fixedIndex(size, fixed, full + 1);
+  const error = remain < length ? t('fixed.short', { length, remain })
+    : t('fixed.separator', { off: hex(full * stride + length) });
+  return fixedIndex(size, fixed, full, error);
+}
+
 function* scanGenerator(input: Uint8Array | ByteSource, onBuilder?: (snapshot: () => RdwIndex) => void): Generator<number, RdwIndex> {
   const src = toByteSource(input);
   const raw = src.raw;
@@ -283,8 +372,8 @@ function* scanGenerator(input: Uint8Array | ByteSource, onBuilder?: (snapshot: (
   return builder.finish(size);
 }
 
-export function scanRdw(input: Uint8Array | ByteSource): RdwIndex {
-  const it = scanGenerator(input);
+export function scanRdw(input: Uint8Array | ByteSource, fixed?: FixedFormat): RdwIndex {
+  const it = fixed ? scanFixed(toByteSource(input), fixed) : scanGenerator(input);
   let r = it.next();
   while (!r.done) {
     r = it.next();
@@ -298,14 +387,16 @@ export function scanRdw(input: Uint8Array | ByteSource): RdwIndex {
  */
 export async function scanRdwAsync(
   input: Uint8Array | ByteSource,
-  opts: ScanProgress = {}
+  opts: ScanProgress = {},
+  fixed?: FixedFormat
 ): Promise<RdwIndex | undefined> {
   // 开始前已经取消（例如编辑器在打开途中被关闭）时不做任何读取
   if (opts.isCancelled?.()) {
     return undefined;
   }
   let snapshot: (() => RdwIndex) | undefined;
-  const it = scanGenerator(input, (s) => (snapshot = s));
+  const capture = (s: () => RdwIndex) => (snapshot = s);
+  const it = fixed ? scanFixed(toByteSource(input), fixed, capture) : scanGenerator(input, capture);
   const started = performance.now();
   let snapshotDone = !opts.onSnapshot;
   let last = started;

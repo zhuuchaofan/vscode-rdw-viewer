@@ -6,7 +6,7 @@ import { CompareSession, KeyPart, MatchMode, fieldBase, keyLabel } from '../comp
 import { diffReportChunks } from '../compareReport';
 import { thresholds, config } from './config';
 import { pickExportFormat, writeChunks, notifyExported } from './exporting';
-import { loadSession, createPanel } from './viewer';
+import { loadSession, createPanel, FixedOpen } from './viewer';
 
 /**
  * 执行比较。记录多时显示进度通知、可以取消；返回 false 表示已取消（cmp 保持原来的结果）。
@@ -163,7 +163,7 @@ async function exportDiffReport(ctx: vscode.ExtensionContext, cmp: CompareSessio
   }
 }
 
-export async function openCompare(ctx: vscode.ExtensionContext, a?: vscode.Uri, b?: vscode.Uri): Promise<void> {
+export async function openCompare(ctx: vscode.ExtensionContext, a?: vscode.Uri, b?: vscode.Uri, fixed?: FixedOpen): Promise<void> {
   if (!a) {
     a = (await vscode.window.showOpenDialog({ canSelectMany: false, title: t('ext.cmp.pickA') }))?.[0];
     if (!a) return;
@@ -178,11 +178,11 @@ export async function openCompare(ctx: vscode.ExtensionContext, a?: vscode.Uri, 
     )?.[0];
     if (!b) return;
   }
-  const la = await loadSession(ctx, a);
+  const la = await loadSession(ctx, a, undefined, { fixed });
   if (!la) {
     return;
   }
-  const lb = await loadSession(ctx, b);
+  const lb = await loadSession(ctx, b, undefined, { fixed });
   if (!lb) {
     // B 打不开 / 取消：A 已经打开，必须释放
     la.dispose();
@@ -203,7 +203,7 @@ export async function openCompare(ctx: vscode.ExtensionContext, a?: vscode.Uri, 
       disposeBoth();
       return;
     }
-    panel = createPanel(ctx, `RDW: ${la.fileName} ⇄ ${lb.fileName}`, 'compare.js');
+    panel = createPanel(ctx, `${fixed ? t('ui.fixed') : 'RDW'}: ${la.fileName} ⇄ ${lb.fileName}`, 'compare.js');
   } catch (e) {
     disposeBoth();
     throw e;

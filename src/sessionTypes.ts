@@ -14,6 +14,7 @@ export interface Discriminator {
 export type CopybookRef = { name: string; copybook: Copybook };
 
 export interface SessionOptions {
+  initialCopybook?: CopybookRef;
   encoding?: string;
   mismatch?: MismatchMode;
   /** COMP / COMP-4 / BINARY 的字节序 */
@@ -58,6 +59,7 @@ export interface GroupInfo {
 
 export interface InitPayload {
   type: 'init';
+  fixed?: import('./rdw').FixedFormat;
   fileName: string;
   size: number;
   encoding: string;

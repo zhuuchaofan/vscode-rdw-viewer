@@ -2,6 +2,18 @@
 import { MessageKey } from './zh';
 
 export const ja: Record<MessageKey, string> = {
+  'ui.fixed': '固定長',
+  'fixed.raw': '固定長（改行なし）',
+  'fixed.crlf': '固定長 + CRLF',
+  'fixed.format': 'レコード形式を選択',
+  'fixed.manual': 'レコード長を入力',
+  'fixed.copy': 'COPY句からレコード長を取得',
+  'fixed.length': 'レコード本体の長さ（バイト、CRLF を除く）',
+  'fixed.invalid': '1 から 4294967295 までの整数を入力してください',
+  'fixed.unknown': 'COPY句からレコード長を特定できません。長さを手動で入力してください',
+  'fixed.short': 'レコード長 {length} バイトに対して末尾は {remain} バイトしかありません',
+  'fixed.separator': 'オフセット {off} に CRLF がないため解析を停止しました。レコード長と形式を確認してください',
+
   // ---- RDW 扫描 ----
   'rdw.resynced': '{msg}。{n} バイトを読み飛ばし、オフセット {off} からレコード境界を再同期しました',
   'rdw.noResync': '{msg}。以降は有効なレコード境界が見つからないため、残り {n} バイトは解析していません',

@@ -2,14 +2,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import { scanRdw } from '../src/rdw';
 import { RdwSession } from '../src/session';
 import { CompareSession } from '../src/compare';
 import { parseCopybook } from '../src/copybook';
 import { uiStrings } from '../src/i18n';
 import { ascii, rec } from './helpers';
 
-function session(name: string, pad: string) {
-  const s = new RdwSession(rec(ascii('20240229' + pad + '1234P')), name);
+function session(name: string, pad: string, fixed = false) {
+  const body = ascii('20240229' + pad + '1234P');
+  const s = fixed ? new RdwSession(body, name, {}, scanRdw(body, { length: 14, crlf: false }))
+    : new RdwSession(rec(body), name);
   const copybook = parseCopybook(`
     01 REC.
       05 INFO.
@@ -25,7 +28,12 @@ const a = session('a.dat', 'A');
 const b = session('b.dat', 'B');
 const compare = new CompareSession(a, b);
 const shared = { gen: 1, hiddenPattern: '^FILLER$', strings: uiStrings() };
+const fixed = session('fixed.dat', 'F', true);
 const fixtures = {
+  fixed: {
+    init: { ...fixed.init(), ...shared }, rows: fixed.getRows(fixed.groups[0].key, 0, 64),
+    dump: fixed.recordDump(0),
+  },
   main: {
     init: { ...a.init(), ...shared }, rows: a.getRows(a.groups[0].key, 0, 64),
     dump: a.recordDump(0), empty: { ...new RdwSession(Buffer.alloc(0), 'empty.dat').init(), ...shared, gen: 2 },
@@ -36,7 +44,7 @@ const fixtures = {
   },
 };
 
-for (const view of ['main', 'compare'] as const) {
+for (const view of ['main', 'fixed', 'compare'] as const) {
   test(`Chromium Webview / ${view}`, async () => {
     const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/chromium' });
     try {
@@ -58,10 +66,10 @@ for (const view of ['main', 'compare'] as const) {
         }) });
       }, fixtures[view]);
       await page.addScriptTag({ path: 'media/common.js' });
-      await page.addScriptTag({ path: 'media/' + view + '.js' });
+      await page.addScriptTag({ path: view === 'compare' ? 'media/compare.js' : 'media/main.js' });
       await page.waitForSelector('.row .c.f');
       const filler = page.locator('.k0 [title="FILLER"]');
-      const main = view === 'main';
+      const main = view !== 'compare';
       const width = (selector: string) => page.locator(selector).first().evaluate(el => el.getBoundingClientRect().width);
       assert.equal(await page.isChecked('#hideFiller'), false);
       assert.equal(await filler.count(), main ? 1 : 2);
@@ -85,6 +93,7 @@ for (const view of ['main', 'compare'] as const) {
           await page.evaluate(bg => document.documentElement.style.setProperty('--vscode-editor-background', bg), background);
           await page.click('[data-c="1"]');
           await page.waitForSelector('.dhex .fb.fs');
+          assert.equal(await page.locator('.drdw').count(), view === 'fixed' ? 0 : 1);
           assert.equal(await page.locator('.active-field').count(), 3);
           assert.equal(await page.getAttribute('.dhex .fs', 'data-i'), '8');
           assert.equal(await page.getAttribute('.dtxt .fs', 'data-i'), '8');

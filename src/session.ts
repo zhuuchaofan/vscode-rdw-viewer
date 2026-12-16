@@ -4,7 +4,7 @@
  */
 import { t } from './i18n';
 import { ByteSource, toByteSource } from './source';
-import { RdwIndex, ScanProgress, scanRdw, scanRdwAsync, RDW_SIZE } from './rdw';
+import { RdwIndex, ScanProgress, scanRdw, scanRdwAsync, fixedOffset, RDW_SIZE } from './rdw';
 import { LayoutSelection } from './copybook';
 import { Column, MismatchMode, buildColumns, displayWidth } from './layout';
 import { SUPPORTED_ENCODINGS, createDecoder, dumpChars, sanitize, toHex } from './decode';
@@ -19,6 +19,12 @@ export function discriminatorLabel(d: Discriminator): string {
 
 const fmtOffset = (n: number): string => '0x' + n.toString(16).toUpperCase().padStart(8, '0');
 
+function sequentialEntries(count: number): Uint32Array {
+  const entries = new Uint32Array(count);
+  for (let i = 0; i < count; i++) entries[i] = i;
+  return entries;
+}
+
 export class RdwSession {
   readonly source: ByteSource;
   readonly index: RdwIndex;
@@ -30,7 +36,9 @@ export class RdwSession {
   /** 分组键 → 布局选择（重新分组后保留） */
   private selections = new Map<string, LayoutSelection>();
   private errorEntries: Uint32Array = new Uint32Array(0);
-  private entryGroup: Int32Array;
+  private entryGroup: Int32Array = new Int32Array(0);
+  private readonly validCount: number;
+  private direct = false;
   private displayRows: Int32Array = new Int32Array(0);
   private decoder: TextDecoder;
   private encoding: string;
@@ -64,7 +72,10 @@ export class RdwSession {
     };
     this.autoPacked = opts.autoPacked ?? true;
     this.index = precomputedIndex ?? scanRdw(this.source);
-    this.entryGroup = new Int32Array(this.index.count).fill(-1);
+    this.validCount = this.index.count - this.index.errors.size;
+    if (this.index.fixed && opts.initialCopybook) {
+      this.assigned.set(RdwSession.groupKey(this.index.fixed.length), { ref: opts.initialCopybook });
+    }
     this.buildGroups();
   }
 
@@ -110,11 +121,11 @@ export class RdwSession {
 
   /** 读取判别字段的值（优先走字节哈希缓存，避免大量记录重复解码） */
   private discValue(entry: number, d: Discriminator, cache?: DiscValueCache): string {
-    const bodyLen = this.index.lengths[entry];
+    const bodyLen = this.bodyLength(entry);
     if (d.start - 1 + d.length > bodyLen) {
       return t('disc.outOfRange');
     }
-    const base = this.index.offsets[entry] + RDW_SIZE + d.start - 1;
+    const base = this.bodyOffset(entry) + d.start - 1;
     const bytes = this.source.read(base, d.length);
     if (cache) {
       return cache.get(bytes);
@@ -130,18 +141,42 @@ export class RdwSession {
   private buildGroups(): void {
     const { index } = this;
     const total = index.count;
+    this.direct = !!index.fixed && !this.discriminators.has(index.fixed.length);
+    if (index.fixed && this.direct) {
+      this.entryGroup = new Int32Array(0);
+      this.displayRows = new Int32Array(0);
+      this.errorEntries = Uint32Array.from(index.errors.keys());
+      const n = this.validCount;
+      if (n) {
+        const length = index.fixed.length;
+        const key = RdwSession.groupKey(length);
+        const a = this.assigned.get(key);
+        let entries: Uint32Array | undefined;
+        const group: Group = {
+          key, length,
+          get entries() { return entries ??= sequentialEntries(n); },
+          copybook: a?.ref ?? null, loadError: a?.loadError, auto: !!a?.auto,
+          columns: [], banner: { level: 'warn', text: '' },
+          layoutSel: this.selections.get(key) ?? {}, choices: [],
+        };
+        this.groups.push(group);
+        this.refreshGroup(group);
+      }
+      return;
+    }
+    if (this.entryGroup.length !== total) this.entryGroup = new Int32Array(total);
     const caches = this.discriminators.size > 0 ? this.discCaches() : undefined;
 
     // 第一遍：确定每个条目的分组下标与各分组容量（用 TypedArray 代替巨型 number[] 列表）
     const byKey = new Map<string, { gi: number; length: number; value?: string; count: number }>();
     let errCount = 0;
     for (let e = 0; e < total; e++) {
-      if (index.isError[e]) {
+      if (this.isError(e)) {
         this.entryGroup[e] = -1;
         errCount++;
         continue;
       }
-      const length = index.lengths[e];
+      const length = this.bodyLength(e);
       const d = this.discriminators.get(length);
       const value = d ? this.discValue(e, d, caches?.get(length)) : undefined;
       const key = RdwSession.groupKey(length, value);
@@ -218,7 +253,6 @@ export class RdwSession {
 
   private rebuild(): void {
     this.groups.length = 0;
-    this.entryGroup.fill(-1);
     this.buildGroups();
   }
 
@@ -247,8 +281,7 @@ export class RdwSession {
     if (!col) {
       return;
     }
-    const idx = g.columns.indexOf(col);
-    const n = g.entries.length;
+    const n = this.direct ? this.validCount : g.entries.length;
     const key = `${g.key}|${n}|${col.start}|${col.len}|${col.pic}|${this.encoding}|${this.autoPacked}`;
     const known = this.bodyWidths.get(key);
     if (known !== undefined) {
@@ -263,9 +296,13 @@ export class RdwSession {
     for (let i = 0; i < n; i += step) {
       picks.add(i);
     }
+    // 远距离抽样只读记录本身，避免为 100 个样本载入 100 个整页。
+    const sample = this.index.fixed && this.source.readInto ? new Uint8Array(col.len) : undefined;
     let max = 0;
     for (const i of picks) {
-      const text = plainSegments(this.cell(g.entries[i], g.columns[idx]).text);
+      const entry = this.direct ? i : g.entries[i];
+      if (sample) this.source.readInto!(this.bodyOffset(entry) + col.start - 1, sample);
+      const text = plainSegments(this.decodeCell(col, sample ?? this.slice(entry, col)).text);
       max = Math.max(max, displayWidth(text));
     }
     col.width = Math.min(Math.max(max + 2, displayWidth(col.pic) + 2, 6), 3000);
@@ -348,7 +385,7 @@ export class RdwSession {
     const counts = new Map<string, number>();
     const cache = new DiscValueCache(d, this.decoder);
     for (let e = 0; e < this.index.count; e++) {
-      if (!this.index.isError[e] && this.index.lengths[e] === length) {
+      if (!this.isError(e) && this.bodyLength(e) === length) {
         const v = this.discValue(e, d, cache);
         counts.set(v, (counts.get(v) ?? 0) + 1);
       }
@@ -387,12 +424,13 @@ export class RdwSession {
     return {
       type: 'init',
       fileName: this.fileName,
+      ...(this.index.fixed && { fixed: this.index.fixed }),
       size: this.index.size,
       encoding: this.encoding,
       encodings: SUPPORTED_ENCODINGS,
       total: this.index.count,
       errorCount: this.errorEntries.length,
-      orderCount: this.displayRows.length,
+      orderCount: this.orderCount(),
       mismatch: this.mismatch,
       autoPacked: this.autoPacked,
       groups: this.groups.map((g) => ({
@@ -400,7 +438,7 @@ export class RdwSession {
         length: g.length,
         value: g.value ?? null,
         discLabel: g.value !== undefined && this.discriminators.has(g.length) ? discriminatorLabel(this.discriminators.get(g.length)!) : null,
-        count: g.entries.length,
+        count: this.direct ? this.validCount : g.entries.length,
         copybookName: g.copybook ? g.copybook.name : null,
         auto: g.auto,
         banner: g.banner,
@@ -412,16 +450,19 @@ export class RdwSession {
 
   /** 某条记录中某一列的字节 */
   slice(entry: number, col: Column): Uint8Array {
-    const base = this.index.offsets[entry] + RDW_SIZE + (col.start - 1);
+    const base = this.bodyOffset(entry) + (col.start - 1);
     return this.source.read(base, col.len);
   }
 
   /** 单元格的显示文字和是否标橙 */
   cell(entry: number, col: Column): { text: string; warn: boolean; zoned?: string } {
+    return this.decodeCell(col, this.slice(entry, col));
+  }
+
+  private decodeCell(col: Column, bytes: Uint8Array): { text: string; warn: boolean; zoned?: string } {
     if (col.kind === 'missing') {
       return { text: '—', warn: true };
     }
-    const bytes = this.slice(entry, col);
     if (col.type === 'bin') {
       if (col.kind === 'partial') {
         return { text: toHex(bytes), warn: true };
@@ -451,47 +492,54 @@ export class RdwSession {
     return { text: col.kind === 'body' ? text.trimEnd() : text, warn };
   }
 
-  private recRow(g: Group, entry: number): RecRow {
+  private recRow(g: Group, entry: number, body?: Uint8Array): RecRow {
     const c: string[] = [];
     const w: number[] = [];
     let zoned: RecRow["zoned"];
     g.columns.forEach((col, i) => {
-      const r = this.cell(entry, col);
+      const r = body
+        ? this.decodeCell(col, body.subarray(col.start - 1, col.start - 1 + col.len))
+        : this.cell(entry, col);
       c.push(r.text);
       if (r.zoned !== undefined) (zoned ??= {})[i] = r.zoned;
       if (r.warn) {
         w.push(i);
       }
     });
-    return { t: 'rec', ...(zoned && { zoned }), e: entry, o: this.index.offsets[entry], g: g.key, c, w };
+    return { t: 'rec', ...(zoned && { zoned }), e: entry, o: this.recordOffset(entry), g: g.key, c, w };
   }
 
   private errRow(entry: number): ErrRow {
     return {
       t: 'err',
       e: entry,
-      o: this.index.offsets[entry],
+      o: this.recordOffset(entry),
       g: ERR_VIEW,
-      c: [fmtOffset(this.index.offsets[entry]), String(this.index.lengths[entry]), this.index.errors.get(entry) ?? ''],
+      c: [fmtOffset(this.recordOffset(entry)), String(this.bodyLength(entry)), this.index.errors.get(entry) ?? ''],
     };
   }
 
   /** 某个条目的行数据（正常记录或错误条目） */
   entryRow(entry: number): Row {
-    if (this.index.isError[entry]) {
+    if (this.isError(entry)) {
       return this.errRow(entry);
     }
-    return this.recRow(this.groups[this.entryGroup[entry]], entry);
+    return this.recRow(this.groups[this.direct ? 0 : this.entryGroup[entry]], entry);
+  }
+
+  private orderCount(): number {
+    return this.direct ? this.index.count + (this.validCount ? 3 : 0) : this.displayRows.length;
   }
 
   count(view: string): number {
     if (view === ORDER_VIEW) {
-      return this.displayRows.length;
+      return this.orderCount();
     }
     if (view === ERR_VIEW) {
       return this.errorEntries.length;
     }
-    return this.groupByKey(view)?.entries.length ?? 0;
+    const g = this.groupByKey(view);
+    return g ? (this.direct ? this.validCount : g.entries.length) : 0;
   }
 
   getRows(view: string, start: number, count: number): Row[] {
@@ -499,9 +547,26 @@ export class RdwSession {
     const total = this.count(view);
     const end = Math.min(total, start + count);
     const rows: Row[] = [];
-    for (let i = Math.max(0, start); i < end; i++) {
+    const first = Math.max(0, start);
+    const fixed = this.index.fixed;
+    // 固定长分组内的请求是连续区间。一次读取整屏，避免跳页时读入无关的 1 MiB。
+    if (this.direct && fixed && this.source.readInto && view === this.groups[0]?.key) {
+      const stop = Math.min(end, this.validCount);
+      const stride = fixed.length + (fixed.crlf ? 2 : 0);
+      const size = (stop - first - 1) * stride + fixed.length;
+      if (stop > first && size <= 262144) {
+        const block = new Uint8Array(size);
+        this.source.readInto(first * stride, block);
+        for (let i = first, pos = 0; i < stop; i++, pos += stride) {
+          rows.push(this.recRow(this.groups[0], i, block.subarray(pos, pos + fixed.length)));
+        }
+        return rows;
+      }
+    }
+    for (let i = first; i < end; i++) {
       if (view === ORDER_VIEW) {
-        const v = this.displayRows[i];
+        // 单分组顺序视图开头三行是表头，空文件和只有错误的文件没有表头。
+        const v = this.direct ? (this.validCount ? (i < 3 ? -1 - i : i - 3) : i) : this.displayRows[i];
         if (v >= 0) {
           rows.push(this.entryRow(v));
         } else {
@@ -513,7 +578,7 @@ export class RdwSession {
       } else {
         const g = this.groupByKey(view);
         if (g) {
-          rows.push(this.recRow(g, g.entries[i]));
+          rows.push(this.recRow(g, this.direct ? i : g.entries[i]));
         }
       }
     }
@@ -545,6 +610,7 @@ export class RdwSession {
   /** 条目所属的分组（错误条目为 undefined） */
   groupOfEntry(entry: number): Group | undefined {
     if (!Number.isSafeInteger(entry) || entry < 0 || entry >= this.index.count) return undefined;
+    if (this.direct) return entry < this.validCount ? this.groups[0] : undefined;
     const gi = this.entryGroup[entry];
     return gi >= 0 ? this.groups[gi] : undefined;
   }
@@ -554,29 +620,39 @@ export class RdwSession {
     return this.source.raw;
   }
 
+  private isError(entry: number): boolean {
+    return this.index.fixed ? entry >= this.validCount : !!this.index.isError[entry];
+  }
+
+  private recordOffset(entry: number): number {
+    return this.index.fixed ? fixedOffset(this.index.fixed, this.validCount, entry) : this.index.offsets[entry];
+  }
+
   /** 记录正文在文件中的起始偏移 */
   bodyOffset(entry: number): number {
-    return this.index.offsets[entry] + RDW_SIZE;
+    return this.recordOffset(entry) + (this.index.fixed ? 0 : RDW_SIZE);
   }
 
   /** 记录正文的长度 */
   bodyLength(entry: number): number {
-    return this.index.lengths[entry];
+    if (!this.index.fixed) return this.index.lengths[entry];
+    return entry < this.validCount ? this.index.fixed.length : Math.min(0xffffffff, this.index.size - this.recordOffset(entry));
   }
 
   /** 记录正文 */
   body(entry: number): Uint8Array {
-    return this.source.read(this.index.offsets[entry] + RDW_SIZE, this.index.lengths[entry]);
+    return this.source.read(this.bodyOffset(entry), this.bodyLength(entry));
   }
 
   /** 正常记录（非错误条目）的条目序号，按文件顺序返回紧凑的 Uint32Array */
   recordEntries(): Uint32Array {
+    if (this.index.fixed) return sequentialEntries(this.validCount);
     const total = this.index.count;
     const okCount = total - this.errorEntries.length;
     const out = new Uint32Array(okCount);
     let p = 0;
     for (let e = 0; e < total; e++) {
-      if (!this.index.isError[e]) {
+      if (!this.isError(e)) {
         out[p++] = e;
       }
     }
@@ -588,9 +664,9 @@ export class RdwSession {
     if (!Number.isSafeInteger(entry) || entry < 0 || entry >= this.index.count) {
       return undefined;
     }
-    const offset = this.index.offsets[entry];
-    if (this.index.isError[entry]) {
-      const len = Math.min(this.index.lengths[entry], DUMP_ERROR_LIMIT);
+    const offset = this.recordOffset(entry);
+    if (this.isError(entry)) {
+      const len = Math.min(this.bodyLength(entry), DUMP_ERROR_LIMIT);
       const bytes = this.source.read(offset, len).slice();
       return {
         entry,
@@ -602,15 +678,15 @@ export class RdwSession {
         bytes: Array.from(bytes),
         chars: dumpChars(bytes, this.decoder),
         fields: [],
-        truncated: this.index.lengths[entry] > len,
+        truncated: this.bodyLength(entry) > len,
       };
     }
     const g = this.groupOfEntry(entry)!;
-    const bodyLen = this.index.lengths[entry];
+    const bodyLen = this.bodyLength(entry);
     // 先分别拷贝前后 RDW 与正文，避免跨页读取时共享暂存缓冲区互相覆盖
-    const front = toHex(this.source.read(offset, RDW_SIZE));
+    const front = this.index.fixed ? null : toHex(this.source.read(offset, RDW_SIZE));
     const end = offset + RDW_SIZE + bodyLen;
-    const back = toHex(this.source.read(end, RDW_SIZE));
+    const back = this.index.fixed ? null : toHex(this.source.read(end, RDW_SIZE));
     const body = this.body(entry).slice();
     const fields: DumpField[] = [];
     g.columns.forEach((c, i) => {
