@@ -290,6 +290,9 @@ function parseReplaceStatement(stmt: string): { off: true } | { rules: ReplaceRu
 
 /** 被 COPY 引用的登録集原文 */
 export interface CopyMember {
+  /** 文件标识用于判环，嵌套 COPY 从当前原文所在目录继续解析。 */
+  id?: string;
+  resolve?: MemberResolver;
   text: string;
   /** 显示用的来源（文件名等） */
   source: string;
@@ -348,8 +351,7 @@ export function expandStatements(src: string, opts: ParseOptions, issues: CopyIs
       skip('cpy.copySyntax');
       continue;
     }
-    const key = c.name.toUpperCase();
-    if (chain.includes(key) || chain.length >= MAX_COPY_DEPTH) {
+    if (chain.length >= MAX_COPY_DEPTH) {
       skip('cpy.copyCycle');
       continue;
     }
@@ -358,13 +360,18 @@ export function expandStatements(src: string, opts: ParseOptions, issues: CopyIs
       skip('cpy.copyNotFound');
       continue;
     }
+    const key = m.id ?? c.name.toUpperCase();
+    if (chain.includes(key)) {
+      skip('cpy.copyCycle');
+      continue;
+    }
     pushIssue(issues, { level: 'info', text: t('cpy.copyExpanded', { member: c.name, source: m.source }) });
     if (m.others && m.others.length > 0) {
       pushIssue(issues, { level: 'note', text: t('cpy.copyAmbiguous', { member: c.name, source: m.source, others: m.others.join(t('list.sep')) }) });
     }
     // 登録集原文按它自己的格式（固定 / 可变 / 自由）规范化，再做 REPLACING 等替换
     const body = applyAffixes(applyReplacing(normalizeSource(m.text, issues), c.rules), c.affixes);
-    out.push(...expandStatements(body, opts, issues, [...chain, key]));
+    out.push(...expandStatements(body, m.resolve ? { ...opts, resolve: m.resolve } : opts, issues, [...chain, key]));
   }
   return out;
 }

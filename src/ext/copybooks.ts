@@ -29,6 +29,10 @@ interface CopyDeps {
 /** 一次读取中最多展开的登録集原文数（防止异常的引用关系） */
 const MAX_COPY_MEMBERS = 200;
 
+function memberKey(baseDir: vscode.Uri, name: string, library?: string): string {
+  return `${baseDir.toString()}|${(library ?? '').toUpperCase()}|${name.toUpperCase()}`;
+}
+
 /** 查找并读取 COPY 引用的登録集原文（查找顺序见 copyresolve.ts） */
 function resolveMember(
   name: string,
@@ -36,7 +40,7 @@ function resolveMember(
   baseDir: vscode.Uri,
   cache: MemberCache
 ): Promise<{ member: CopyMember; uri: vscode.Uri } | null> {
-  const key = `${baseDir.toString()}|${(library ?? '').toUpperCase()}|${name.toUpperCase()}`;
+  const key = memberKey(baseDir, name, library);
   let hit = cache.get(key);
   if (!hit) {
     hit = (async () => {
@@ -81,26 +85,29 @@ async function resolveCopyMembers(
   cache: MemberCache,
   deps?: CopyDeps
 ): Promise<MemberResolver> {
-  const baseDir = vscode.Uri.joinPath(uri, '..');
-  const keyOf = (name: string, library?: string) => `${(library ?? '').toUpperCase()}|${name.toUpperCase()}`;
   const members = new Map<string, CopyMember>();
+  const resolverFor = (dir: vscode.Uri): MemberResolver =>
+    (name, library) => members.get(memberKey(dir, name, library));
   const tried = new Set<string>();
-  const queue = copyReferences(text);
+  const root = vscode.Uri.joinPath(uri, '..');
+  const queue = copyReferences(text).map(ref => ({ ref, dir: root }));
   while (queue.length > 0 && tried.size < MAX_COPY_MEMBERS) {
-    const ref = queue.shift()!;
-    const k = keyOf(ref.name, ref.library);
+    const { ref, dir } = queue.shift()!;
+    const k = memberKey(dir, ref.name, ref.library);
     if (tried.has(k)) continue;
     tried.add(k);
-    const m = await resolveMember(ref.name, ref.library, baseDir, cache);
+    const m = await resolveMember(ref.name, ref.library, dir, cache);
     if (m) {
-      members.set(k, m.member);
+      const childDir = vscode.Uri.joinPath(m.uri, '..');
+      members.set(k, { ...m.member, id: m.uri.toString(), resolve: resolverFor(childDir) });
       deps?.uris.push(m.uri);
-      queue.push(...copyReferences(m.member.text));
+      for (const child of copyReferences(m.member.text)) queue.push({ ref: child, dir: childDir });
     } else if (deps) {
       deps.unresolved = true;
     }
   }
-  return (name, library) => members.get(keyOf(name, library));
+  if (deps && queue.length) deps.unresolved = true;
+  return resolverFor(root);
 }
 
 /** 读取 copybook，事先找到并读取其中（含嵌套的）COPY 引用的登録集原文，然后解析 */

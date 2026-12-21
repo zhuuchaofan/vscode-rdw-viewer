@@ -139,3 +139,28 @@ test('自动扫描跳过完整 COBOL 程序文件（.cbl/.cob），不阻塞也�
     fs.rmSync(progPath, { force: true });
   }
 });
+
+test('嵌套 COPY 按各自引用目录解析同名原文，扫描长度与实际字段偏移一致', async (t) => {
+  const { loadCopybook, scanCopybooks } = await import('../src/ext/copybooks');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdw-nested-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  vscode.state.reset();
+  vscode.state.workspaceRoot = dir;
+  const file = path.join(dir, 'MAIN.cpy');
+  fs.writeFileSync(file, '01 REC. COPY FIRSTPART. COPY SECONDPART. 05 TAIL PIC X.');
+  fs.writeFileSync(path.join(dir, 'ITEM.cpy'), '05 WRONG PIC X(9).');
+  for (const [name, size] of [['FIRSTPART', 2], ['SECONDPART', 4]] as const) {
+    fs.mkdirSync(path.join(dir, name));
+    fs.writeFileSync(path.join(dir, name, name + '.cpy'), 'COPY ITEM.');
+    fs.writeFileSync(path.join(dir, name, 'ITEM.cpy'), `05 ${name}-ID PIC X(${size}).`);
+  }
+  const uri = vscode.Uri.file(file) as unknown as import('vscode').Uri;
+  const cb = await loadCopybook(uri);
+  assert.deepEqual(cb.fields.map(f => [f.name, f.offset, f.length]),
+    [['FIRSTPART-ID', 0, 2], ['SECONDPART-ID', 2, 4], ['TAIL', 6, 1]]);
+  assert.equal(cb.totalLength, 7);
+  const total = async () => (await scanCopybooks()).find(e => e.uri.fsPath === file)?.total;
+  assert.equal(await total(), 7);
+  fs.writeFileSync(path.join(dir, 'SECONDPART', 'ITEM.cpy'), '05 CHANGED PIC X(11).');
+  assert.equal(await total(), 14);
+});
