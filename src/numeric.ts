@@ -62,7 +62,7 @@ export function decodePacked(bytes: Uint8Array, scale: number, signed: boolean):
 }
 
 /** COMP / BINARY：定点二进制整数，字节序可选 */
-export function decodeBinary(bytes: Uint8Array, scale: number, signed: boolean, littleEndian: boolean): Decoded {
+export function decodeBinary(bytes: Uint8Array, scale: number, signed: boolean, littleEndian: boolean, picDigits = 0): NumericResult {
   if (bytes.length === 0) {
     return { text: '', ok: false };
   }
@@ -75,7 +75,11 @@ export function decodeBinary(bytes: Uint8Array, scale: number, signed: boolean, 
     v -= 1n << BigInt(8 * bytes.length);
   }
   const negative = v < 0n;
-  return { text: formatNumber((negative ? -v : v).toString(), scale, negative, signed), ok: true };
+  // 尾随 P 在显示时补零，不占用 PIC 的存储位数。
+  const digits = (negative ? -v : v).toString();
+  const result: NumericResult = { text: formatNumber(digits, scale, negative, signed), ok: true };
+  if (picDigits > 0) result.suspect = digits.length > picDigits;
+  return result;
 }
 
 /** IBM 十六进制浮点（大型机的 COMP-1 / COMP-2）：符号 1 位、指数 7 位（偏移 64，底数 16）、尾数 24 / 56 位 */
@@ -150,13 +154,8 @@ export function decodeNumeric(bytes: Uint8Array, f: NumericField, opts: NumericO
     case 'BINARY':
     case 'COMP-5': {
       const little = f.usage === 'COMP-5' ? opts.comp5LittleEndian : opts.binaryLittleEndian;
-      const r: NumericResult = decodeBinary(bytes, f.scale, f.signed, little);
-      // COMP / BINARY 的值不应超出 PIC 的位数（COMP-5 可以使用整个二进制范围）
-      if (r.ok && f.usage !== 'COMP-5' && f.digits > 0) {
-        const digitsOnly = r.text.replace(/[^0-9]/g, '').replace(/^0+/, '');
-        r.suspect = digitsOnly.length > f.digits;
-      }
-      return r;
+      // COMP-5 可以使用整个二进制范围。
+      return decodeBinary(bytes, f.scale, f.signed, little, f.usage === 'COMP-5' ? 0 : f.digits);
     }
     case 'BINARY-CHAR':
     case 'BINARY-SHORT':
