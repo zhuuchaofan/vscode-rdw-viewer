@@ -9,7 +9,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import './helpers';
 import { buildExamples, COPYBOOKS, MAPPING } from './fixtures/examples';
-import { RdwSession, RecRow } from '../src/session';
+import { scanRdw } from '../src/rdw';
+import { CompareSession } from '../src/compare';
+import { exportChunks } from '../src/export';
+import { RdwSession, RecRow, ERR_VIEW } from '../src/session';
 import { parseCopybook } from '../src/copybook';
 import { plainSegments } from '../src/autodetect';
 
@@ -147,4 +150,43 @@ test('07-no-copybook：COPY句なし。COMP-3 を自動判別', () => {
   assert.equal(g.copybookName, null);
   const texts = rows(s, 'L48').map((x) => plainSegments(x.c[0]));
   assert.deepEqual(texts, ['ITEM0001鉛筆　　　　　　　　[+1200][+10]', 'ITEM0002消しゴム　　　　　　[+980][+5]', 'ITEM0003定規　　　　　　　　[+2500][-1]']);
+});
+
+test('08-fixed：定长示例切换 REDEFINES 后，显示、比较、CSV 导出使用同一布局', () => {
+  const name = 'FIXED.cpy';
+  const copybook = parseCopybook(fs.readFileSync(path.join(ROOT, 'copybooks', name), 'utf8'));
+  const length = copybook.totalLength;
+  assert.equal(length, 6);
+  const read = (file: string, crlf = false) => {
+    const data = fs.readFileSync(path.join(ROOT, file));
+    const s = new RdwSession(data, file, {}, scanRdw(data, { length, crlf }));
+    s.setCopybook(length, { name, copybook });
+    return s;
+  };
+  const a = read('08-fixed.dat');
+  const b = read('08-fixed-changed.dat');
+  const lines = read('08-fixed-crlf.dat', true);
+  const broken = read('08-fixed-broken.dat', true);
+  const row = (s: RdwSession, i: number) => (s.getRows('L6', i, 1)[0] as RecRow).c;
+  const csv = (s: RdwSession) => [...exportChunks(s, 'L6',
+    { format: 'csv', header: false, meta: false, position: false })].map(c => c.text).join('');
+  assert.deepEqual(row(a, 1), ['B', 'CD2=', 'Y']);
+  for (const s of [a, b, lines, broken]) s.setLayout(length, 'FIXED-REC.RAW-DATA', 'DETAIL');
+  for (const s of [a, lines]) {
+    assert.deepEqual(row(s, 0), ['A', 'AB', '+313', 'X']);
+    assert.deepEqual(row(s, 1), ['B', 'CD', '-323', 'Y']);
+    assert.equal(s.cellInfo('L6', 1, 2)?.hex, '32 3D');
+    assert.equal(csv(s), 'A,AB,+313,X\r\nB,CD,-323,Y\r\n');
+  }
+  assert.equal(new CompareSession(a, lines).getStats().same, 2);
+  const diff = new CompareSession(a, b).getRows(true, 0, 10).filter(r => r.t === 'pair');
+  assert.equal(diff.length, 1);
+  assert.deepEqual(diff[0].da, [2]);
+  assert.deepEqual(diff[0].db, [2]);
+  assert.equal(diff[0].b?.c[2], '-333');
+  assert.equal(broken.count(ERR_VIEW), 1);
+  assert.equal(broken.recordDump(1)?.offset, 8);
+  assert.equal(csv(broken), 'A,AB,+313,X\r\n');
+  a.setLayout(length, 'FIXED-REC.RAW-DATA', undefined);
+  assert.deepEqual(row(a, 1), ['B', 'CD2=', 'Y']);
 });

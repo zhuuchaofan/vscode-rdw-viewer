@@ -1,7 +1,7 @@
 /**
  * examples/ 下示例文件的生成器。
  *
- * 数据不手工拼字节：先用插件自己的解析器解析 COPY句，再按每个字段的 USAGE 编码，
+ * RDW 数据不手工拼字节：先用插件自己的解析器解析 COPY句，再按每个字段的 USAGE 编码，
  * 保证示例数据与 COPY句始终一致。`npm run examples` 重新生成；test/examples.test.ts 检查
  * 仓库中的文件与生成结果一致、并能按预期显示。
  */
@@ -27,6 +27,14 @@ const fixed = (lines: string[], ident: string) =>
     .join('\n') + '\n';
 
 export const COPYBOOKS: Record<string, string> = {
+  'FIXED.cpy': `01 FIXED-REC.
+   05 REC-ID PIC X.
+   05 RAW-DATA PIC X(4).
+   05 DETAIL REDEFINES RAW-DATA.
+      10 CODE PIC X(2).
+      10 AMOUNT PIC S9(3) COMP-3.
+   05 TAIL PIC X.
+`,
   // 固定形式：一連番号（1~6 桁目）、識別領域（73~80 桁目）、日本語のコメント
   'CUSTOMER.cpy': fixed(
     [
@@ -466,6 +474,11 @@ export function buildExamples(): Record<string, Buffer> {
     '05-numeric.dat': numerics(),
     '06-broken.dat': broken(),
     '07-no-copybook.dat': noCopybook(),
+    // 独立于 COPY 解析器构造。31 3C = +313，32 3D = -323，33 3D = -333。
+    '08-fixed.dat': Buffer.from('AAB1<XBCD2=Y'),
+    '08-fixed-changed.dat': Buffer.from('AAB1<XBCD3=Y'),
+    '08-fixed-crlf.dat': Buffer.from('AAB1<X\r\nBCD2=Y\r\n'),
+    '08-fixed-broken.dat': Buffer.from('AAB1<X\r\nBCD2='),
     '.vscode/rdw-viewer.json': Buffer.from(JSON.stringify(MAPPING, null, 2) + '\n'),
     '.vscode/settings.json': Buffer.from(JSON.stringify(SETTINGS, null, 2) + '\n'),
   };

@@ -38,6 +38,8 @@
 | `06-broken.dat` | RDW 错误：前后不一致、长度错误、文件截断 |
 | `07-no-copybook.dat` | 没有 copybook：自动识别 COMP-3 |
 
+定长示例请用“打开定长文件”选择 `copybooks/FIXED.cpy`（6 字节），把 `RAW-DATA` 切换到 `DETAIL`。用无换行模式比较 `08-fixed.dat` 和 `08-fixed-changed.dat`，只有第二条的 AMOUNT 从 -323 变为 -333。用 CRLF 模式打开 `08-fixed-crlf.dat` 和 `08-fixed-broken.dat`，后者第二条截断，应显示一条正常记录和一条错误。
+
 示例可用 `npm run examples` 重新生成（`test/fixtures/examples.ts`）。
 
 ## 使用

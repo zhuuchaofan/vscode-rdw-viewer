@@ -69,6 +69,8 @@ VS Code 1.85 以降が必要です。
 | `06-broken.dat` | RDW エラー：前後不一致・長さ不正・ファイルの途中切れ |
 | `07-no-copybook.dat` | COPY句なし：COMP-3 の自動判別 |
 
+定長サンプルは「RDW Viewer で固定長ファイルを開く」で `copybooks/FIXED.cpy`（6 バイト）を指定し、`RAW-DATA` を `DETAIL` に切り替えます。`08-fixed.dat` と `08-fixed-changed.dat` は改行なしで、2 件目の AMOUNT だけが -323 から -333 に変わります。`08-fixed-crlf.dat` と `08-fixed-broken.dat` は CRLF 付きです。後者は 2 件目が途中で切れています。
+
 サンプルは `npm run examples` で再生成できます（`test/fixtures/examples.ts`）。
 
 ## 使い方
