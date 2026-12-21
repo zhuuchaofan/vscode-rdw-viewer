@@ -119,3 +119,23 @@ test('外部十进制：SIGN SEPARATE（LEADING / TRAILING）', () => {
   assert.equal(zoned('00123-', { signed: true, signSeparate: true, signLeading: true }).ok, false); // 位置错误
   assert.equal(zoned('-0012S', { signed: true, signSeparate: true, signLeading: true }).ok, false); // 分离符号时不允许嵌入
 });
+
+test('999PP 的 P 不占存储位，按缩放前的整数检查溢出', () => {
+  for (const usage of ['COMP', 'COMP-4', 'BINARY']) {
+    for (const binaryLittleEndian of [false, true]) {
+      const read = (n: number, signed = false) => {
+        const buf = Buffer.alloc(2);
+        buf.writeInt16BE(n);
+        return decodeNumeric(binaryLittleEndian ? buf.reverse() : buf, f(usage, 3, signed, -2),
+          { ...DEFAULT_NUMERIC_OPTIONS, binaryLittleEndian });
+      };
+      assert.deepEqual(read(123), { text: '12300', ok: true, suspect: false });
+      assert.deepEqual(read(-999, true), { text: '-99900', ok: true, suspect: false });
+      assert.equal(read(0)?.suspect, false);
+      assert.equal(read(999)?.suspect, false);
+      assert.equal(read(1000)?.suspect, true);
+      assert.equal(read(-1000, true)?.suspect, true);
+    }
+  }
+  assert.deepEqual(dec('03 E8', f('COMP-5', 3, false, -2)), { text: '100000', ok: true });
+});

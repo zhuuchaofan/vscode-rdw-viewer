@@ -80,6 +80,8 @@ The [`examples/`](examples/) folder contains ready-to-open RDW files and copyboo
 | `06-broken.dat` | RDW errors: mismatch, bad length, truncated file |
 | `07-no-copybook.dat` | No copybook: COMP-3 auto-detection |
 
+For the fixed-length samples, open as fixed length with `copybooks/FIXED.cpy` (6 bytes) and switch `RAW-DATA` to `DETAIL`. Compare `08-fixed.dat` with `08-fixed-changed.dat` without line breaks. Only AMOUNT in record 2 changes from -323 to -333. Use CRLF mode for `08-fixed-crlf.dat` and `08-fixed-broken.dat`. The latter has one complete record and one truncated record.
+
 ## Settings
 
 | Setting | Default | Description |
